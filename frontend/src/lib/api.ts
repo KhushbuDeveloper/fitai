@@ -2,7 +2,7 @@ import axios from 'axios';
 
 // Points at the Django backend built in Parts 1-2 (NOT Prisma — plain Django REST Framework).
 // In production, set this via an env variable instead of hardcoding.
-export const API_BASE_URL = 'http://localhost:8000/api';
+export const API_BASE_URL = 'https://fitai-1tsh.onrender.com/api';
 
 export const api = axios.create({
   baseURL: API_BASE_URL,
