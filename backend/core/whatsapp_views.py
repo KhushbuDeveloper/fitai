@@ -11,21 +11,21 @@ from .models import User, ChatHistory, Exercise, Yoga, DietPlan
 from .ai_service import detect_intent, generate_reply
 
 
-VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "fitai_verify_123")
-WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN")
-PHONE_ID = os.getenv("WHATSAPP_PHONE_ID")
+WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "fitai_verify_123")
+WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN")
+WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID")
 
 
 def send_whatsapp_message(to: str, text: str):
     """Send a plain text WhatsApp message via the Meta WhatsApp Cloud API."""
-    if not WHATSAPP_TOKEN or not PHONE_ID:
+    if not WHATSAPP_ACCESS_TOKEN or not WHATSAPP_PHONE_NUMBER_ID:
         print(f"[DEV MODE — no WhatsApp creds set] would send to {to}: {text}")
         return
 
-    url = f"https://graph.facebook.com/v20.0/{PHONE_ID}/messages"
+    url = f"https://graph.facebook.com/v20.0/{WHATSAPP_PHONE_NUMBER_ID}/messages"
 
     headers = {
-        "Authorization": f"Bearer {WHATSAPP_TOKEN}",
+        "Authorization": f"Bearer {WHATSAPP_ACCESS_TOKEN}",
         "Content-Type": "application/json",
     }
 
@@ -130,10 +130,10 @@ def whatsapp_webhook(request):
     # META WEBHOOK VERIFICATION
     # ==================================================
     if request.method == "GET":
-        verify_token = request.GET.get("hub.verify_token")
+        WHATSAPP_VERIFY_TOKEN = request.GET.get("hub.WHATSAPP_VERIFY_TOKEN")
         challenge = request.GET.get("hub.challenge")
 
-        if verify_token == VERIFY_TOKEN:
+        if WHATSAPP_VERIFY_TOKEN == WHATSAPP_VERIFY_TOKEN:
             return HttpResponse(challenge or "")
 
         return HttpResponse(
