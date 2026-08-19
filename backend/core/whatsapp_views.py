@@ -1,171 +1,28 @@
 import os
 import json
 import requests
-
-from dotenv import load_dotenv
+from datetime import time as time_cls
 
 from django.http import JsonResponse, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 
-from .models import (
-    User,
-    ChatHistory,
-    Exercise,
-    Yoga,
-    DietPlan,
-)
-
+from .models import User, ChatHistory, Exercise, Yoga, DietPlan
 from .ai_service import detect_intent, generate_reply
 
 
-# =========================================================
-# LOAD ENVIRONMENT VARIABLES
-# =========================================================
+VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "fitai_verify_123")
+WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN")
+PHONE_ID = os.getenv("WHATSAPP_PHONE_ID")
 
-load_dotenv()
-
-
-# =========================================================
-# WHATSAPP CONFIG
-# =========================================================
-
-WHATSAPP_VERIFY_TOKEN = os.getenv(
-    "WHATSAPP_VERIFY_TOKEN",
-    "fitai_verify_123",
-)
-
-WHATSAPP_TOKEN = os.getenv(
-    "WHATSAPP_ACCESS_TOKEN"
-)
-
-WHATSAPP_PHONE_ID = os.getenv(
-    "WHATSAPP_PHONE_NUMBER_ID"
-)
-
-
-# =========================================================
-# DEBUG CONFIG
-# =========================================================
-
-print(
-    "WHATSAPP_VERIFY_TOKEN EXISTS:",
-    bool(WHATSAPP_VERIFY_TOKEN),
-    flush=True,
-)
-
-print(
-    "WHATSAPP_ACCESS_TOKEN EXISTS:",
-    bool(WHATSAPP_TOKEN),
-    flush=True,
-)
-
-print(
-    "WHATSAPP_PHONE_NUMBER_ID:",
-    WHATSAPP_PHONE_ID,
-    flush=True,
-)
-
-
-# =========================================================
-# PROFESSIONAL WHATSAPP MESSAGES
-# =========================================================
-
-def get_welcome_message():
-    return (
-        "👋 *Welcome to FitAI Coach!*\n\n"
-        "Your personal AI-powered health & fitness assistant.\n\n"
-        "I'll help you with:\n"
-        "🥗 Diet guidance\n"
-        "🏋️ Exercise plans\n"
-        "🧘 Yoga guidance\n\n"
-        "Let's create your profile first.\n\n"
-        "👤 *What is your name?*\n\n"
-        "Example: *Khushi Patel*"
-    )
-
-
-def get_main_menu(user):
-    name = user.name or "there"
-
-    return (
-        f"Hello *{name}* 👋\n\n"
-        "How can I help you today?\n\n"
-        "1️⃣ *Diet Plan*\n"
-        "2️⃣ *Exercise Plan*\n"
-        "3️⃣ *Yoga Plan*\n\n"
-        "Reply with *1, 2, or 3*.\n\n"
-        "You can also type your question directly."
-    )
-
-
-def get_goal_menu():
-    return (
-        "🎯 *Please select your fitness goal:*\n\n"
-        "1️⃣ Weight Loss\n"
-        "2️⃣ Weight Gain\n"
-        "3️⃣ Muscle Gain\n\n"
-        "Reply with *1, 2, or 3*."
-    )
-
-
-# =========================================================
-# SEND WHATSAPP MESSAGE
-# =========================================================
 
 def send_whatsapp_message(to: str, text: str):
-    """
-    Send plain text WhatsApp message
-    through Meta WhatsApp Cloud API.
-    """
+    """Send a plain text WhatsApp message via the Meta WhatsApp Cloud API."""
+    if not WHATSAPP_TOKEN or not PHONE_ID:
+        print(f"[DEV MODE — no WhatsApp creds set] would send to {to}: {text}")
+        return
 
-    print(
-        "========== SEND WHATSAPP ==========",
-        flush=True,
-    )
-
-    print(
-        "TO:",
-        to,
-        flush=True,
-    )
-
-    print(
-        "TEXT:",
-        text,
-        flush=True,
-    )
-
-    print(
-        "TOKEN EXISTS:",
-        bool(WHATSAPP_TOKEN),
-        flush=True,
-    )
-
-    print(
-        "PHONE ID:",
-        WHATSAPP_PHONE_ID,
-        flush=True,
-    )
-
-    if not WHATSAPP_TOKEN:
-        print(
-            "❌ WHATSAPP_ACCESS_TOKEN missing",
-            flush=True,
-        )
-        return None
-
-    if not WHATSAPP_PHONE_ID:
-        print(
-            "❌ WHATSAPP_PHONE_NUMBER_ID missing",
-            flush=True,
-        )
-        return None
-
-    url = (
-        f"https://graph.facebook.com/"
-        f"v20.0/{WHATSAPP_PHONE_ID}/messages"
-    )
+    url = f"https://graph.facebook.com/v20.0/{PHONE_ID}/messages"
 
     headers = {
         "Authorization": f"Bearer {WHATSAPP_TOKEN}",
@@ -174,11 +31,11 @@ def send_whatsapp_message(to: str, text: str):
 
     payload = {
         "messaging_product": "whatsapp",
-        "recipient_type": "individual",
         "to": to,
         "type": "text",
         "text": {
-            "body": text
+            "preview_url": False,
+            "body": text,
         },
     }
 
@@ -187,86 +44,47 @@ def send_whatsapp_message(to: str, text: str):
             url,
             headers=headers,
             json=payload,
-            timeout=15,
+            timeout=10,
         )
+        response.raise_for_status()
+    except requests.RequestException as exc:
+        print(f"[WHATSAPP SEND ERROR] {exc}")
 
-        print(
-            "META STATUS:",
-            response.status_code,
-            flush=True,
-        )
-
-        print(
-            "META RESPONSE:",
-            response.text,
-            flush=True,
-        )
-
-        if response.status_code >= 400:
-            print(
-                "❌ Meta WhatsApp send failed",
-                flush=True,
-            )
-            return None
-
-        print(
-            "✅ WhatsApp message sent",
-            flush=True,
-        )
-
-        return response.json()
-
-    except requests.RequestException as error:
-        print(
-            "❌ WHATSAPP REQUEST ERROR:",
-            repr(error),
-            flush=True,
-        )
-
-        return None
-
-
-# =========================================================
-# BUILD AI CONTEXT
-# =========================================================
 
 def build_context(intent_data: dict, user: User) -> dict:
-
+    """Fetch database content relevant to the user's detected intent."""
     intent = intent_data.get("intent")
 
     context = {
-        "user_name": user.name,
         "user_goal": user.goal,
-        "user_age": user.age,
-        "user_weight_kg": user.weight_kg,
-        "user_height_cm": user.height_cm,
+        "user_name": user.name,
+        "activity_level": user.activity_level,
+        "health_conditions": user.health_conditions or [],
     }
 
-    # -----------------------------------------------------
-    # DIET
-    # -----------------------------------------------------
-
     if intent == "diet_request":
-
         plans = DietPlan.objects.filter(
             category=user.goal or "weight_loss"
-        )[:3]
+        )
+
+        if user.diet_preference:
+            plans = plans.filter(
+                diet_type=user.diet_preference
+            )
+
+        plans = plans[:3]
 
         context["diet_options"] = [
             {
                 "name": plan.name,
                 "calories": plan.calories,
                 "meal_type": plan.meal_type,
+                "diet_type": plan.diet_type,
             }
             for plan in plans
         ]
 
-    # -----------------------------------------------------
-    # EXERCISE
-    # -----------------------------------------------------
-
     elif intent == "exercise_request":
-
         exercises = Exercise.objects.filter(
             category=user.goal or "weight_loss"
         )[:3]
@@ -280,12 +98,7 @@ def build_context(intent_data: dict, user: User) -> dict:
             for exercise in exercises
         ]
 
-    # -----------------------------------------------------
-    # YOGA
-    # -----------------------------------------------------
-
     elif intent == "yoga_request":
-
         yoga_items = Yoga.objects.all()[:3]
 
         context["yoga_options"] = [
@@ -300,713 +113,960 @@ def build_context(intent_data: dict, user: User) -> dict:
     return context
 
 
-# =========================================================
-# WHATSAPP WEBHOOK
-# =========================================================
-
 @csrf_exempt
 @require_http_methods(["GET", "POST"])
 def whatsapp_webhook(request):
+    """
+    WhatsApp webhook.
 
-    print(
-        "========== WEBHOOK HIT ==========",
-        flush=True,
-    )
+    GET:
+        Meta webhook verification.
 
-    print(
-        "METHOD:",
-        request.method,
-        flush=True,
-    )
+    POST:
+        Handles incoming text messages.
+    """
 
-    # =====================================================
+    # ==================================================
     # META WEBHOOK VERIFICATION
-    # =====================================================
-
+    # ==================================================
     if request.method == "GET":
+        verify_token = request.GET.get("hub.verify_token")
+        challenge = request.GET.get("hub.challenge")
 
-        mode = request.GET.get(
-            "hub.mode"
-        )
-
-        received_token = request.GET.get(
-            "hub.verify_token"
-        )
-
-        challenge = request.GET.get(
-            "hub.challenge"
-        )
-
-        print(
-            "MODE:",
-            mode,
-            flush=True,
-        )
-
-        print(
-            "TOKEN MATCH:",
-            received_token == WHATSAPP_VERIFY_TOKEN,
-            flush=True,
-        )
-
-        if (
-            mode == "subscribe"
-            and received_token == WHATSAPP_VERIFY_TOKEN
-        ):
-            print(
-                "✅ WEBHOOK VERIFIED",
-                flush=True,
-            )
-
-            return HttpResponse(
-                challenge,
-                status=200,
-            )
-
-        print(
-            "❌ INVALID VERIFY TOKEN",
-            flush=True,
-        )
+        if verify_token == VERIFY_TOKEN:
+            return HttpResponse(challenge or "")
 
         return HttpResponse(
             "Invalid verify token",
             status=403,
         )
 
-    # =====================================================
-    # INCOMING WHATSAPP POST
-    # =====================================================
-
-    raw_body = request.body.decode(
-        "utf-8"
-    )
-
-    print(
-        "RAW BODY:",
-        raw_body,
-        flush=True,
-    )
-
+    # ==================================================
+    # INCOMING WHATSAPP MESSAGE
+    # ==================================================
     try:
-        data = json.loads(
-            raw_body
-        )
+        data = json.loads(request.body)
 
-        value = (
-            data["entry"][0]
-            ["changes"][0]
-            ["value"]
-        )
+        value = data["entry"][0]["changes"][0]["value"]
+        message = value["messages"][0]
 
-        messages = value.get(
-            "messages"
-        )
+        from_number = message["from"]
 
-        # -------------------------------------------------
-        # STATUS UPDATE
-        # sent / delivered / read
-        # -------------------------------------------------
-
-        if not messages:
-            print(
-                "ℹ️ Status webhook ignored",
-                flush=True,
-            )
-
+        # Only process text messages for now.
+        if message.get("type") != "text":
             return JsonResponse({
-                "status": "ignored"
-            })
-
-        message = messages[0]
-
-        from_number = message.get(
-            "from"
-        )
-
-        message_type = message.get(
-            "type"
-        )
-
-        print(
-            "MESSAGE TYPE:",
-            message_type,
-            flush=True,
-        )
-
-        # -------------------------------------------------
-        # TEXT ONLY FOR NOW
-        # -------------------------------------------------
-
-        if message_type != "text":
-
-            reply = (
-                "Thanks for your message. 🙏\n\n"
-                "Currently I can understand text messages only.\n"
-                "Please type your question."
-            )
-
-            send_whatsapp_message(
-                from_number,
-                reply,
-            )
-
-            return JsonResponse({
-                "status": "ok",
+                "status": "ignored",
                 "reason": "non_text_message",
             })
 
-        text = (
-            message
-            .get("text", {})
-            .get("body", "")
-            .strip()
-        )
+        text = message["text"]["body"].strip()
 
-        if not from_number or not text:
-
+        if not text:
             return JsonResponse({
-                "status": "ignored"
+                "status": "ignored",
+                "reason": "empty_message",
             })
-
-        print(
-            "✅ FROM:",
-            from_number,
-            flush=True,
-        )
-
-        print(
-            "✅ MESSAGE:",
-            text,
-            flush=True,
-        )
 
     except (
         KeyError,
         IndexError,
+        TypeError,
         json.JSONDecodeError,
-    ) as error:
-
-        print(
-            "❌ WEBHOOK PARSE ERROR:",
-            repr(error),
-            flush=True,
-        )
-
+    ):
+        # WhatsApp status updates such as sent, delivered and read
+        # also arrive on this endpoint.
         return JsonResponse({
             "status": "ignored",
-            "reason": str(error),
         })
 
-    # =====================================================
-    # USER PROCESSING
-    # =====================================================
+    # ==================================================
+    # GET / CREATE USER
+    # ==================================================
+    user, _ = User.objects.get_or_create(
+        phone=from_number
+    )
 
-    try:
-
-        user, created = User.objects.get_or_create(
-            phone=from_number
-        )
-
-        print(
-            "USER ID:",
-            user.id,
-            flush=True,
-        )
-
-        print(
-            "USER CREATED:",
-            created,
-            flush=True,
-        )
-
-        # =================================================
-        # ONBOARDING
-        # =================================================
-
-        if not user.onboarded:
-
-            reply = handle_onboarding(
-                user=user,
-                text=text,
-                is_new_user=created,
-            )
-
-        # =================================================
-        # EXISTING USER
-        # =================================================
-
-        else:
-
-            clean_text = text.strip().lower()
-
-            # ---------------------------------------------
-            # MAIN MENU
-            # ---------------------------------------------
-
-            if clean_text in [
-                "menu",
-                "main menu",
-                "home",
-                "start",
-            ]:
-                reply = get_main_menu(
-                    user
-                )
-
-            else:
-
-                # -----------------------------------------
-                # NUMBER MENU MAPPING
-                # Saves one Gemini intent API request
-                # -----------------------------------------
-
-                menu_mapping = {
-                    "1": {
-                        "intent": "diet_request"
-                    },
-                    "2": {
-                        "intent": "exercise_request"
-                    },
-                    "3": {
-                        "intent": "yoga_request"
-                    },
-                }
-
-                if clean_text in menu_mapping:
-
-                    intent_data = menu_mapping[
-                        clean_text
-                    ]
-
-                    print(
-                        "📋 MENU INTENT:",
-                        intent_data,
-                        flush=True,
-                    )
-
-                else:
-
-                    # -------------------------------------
-                    # FREE-FORM USER MESSAGE
-                    # -------------------------------------
-
-                    print(
-                        "🤖 DETECTING INTENT...",
-                        flush=True,
-                    )
-
-                    try:
-                        intent_data = detect_intent(
-                            text
-                        )
-
-                        print(
-                            "INTENT:",
-                            intent_data,
-                            flush=True,
-                        )
-
-                    except Exception as ai_error:
-
-                        print(
-                            "❌ INTENT AI ERROR:",
-                            repr(ai_error),
-                            flush=True,
-                        )
-
-                        reply = (
-                            "⚠️ Our AI assistant is temporarily busy.\n\n"
-                            "You can still use the menu:\n\n"
-                            "1️⃣ Diet Plan\n"
-                            "2️⃣ Exercise Plan\n"
-                            "3️⃣ Yoga Plan\n\n"
-                            "Reply with *1, 2, or 3*."
-                        )
-
-                        send_result = send_whatsapp_message(
-                            from_number,
-                            reply,
-                        )
-
-                        ChatHistory.objects.create(
-                            user=user,
-                            message=text,
-                            bot_reply=reply,
-                        )
-
-                        return JsonResponse({
-                            "status": "ok",
-                            "ai": "fallback",
-                            "send_result": bool(send_result),
-                        })
-
-                # -----------------------------------------
-                # BUILD DATABASE CONTEXT
-                # -----------------------------------------
-
-                context = build_context(
-                    intent_data,
-                    user,
-                )
-
-                # -----------------------------------------
-                # GENERATE AI REPLY
-                # -----------------------------------------
-
-                try:
-                    reply = generate_reply(
-                        text,
-                        context,
-                        language=(
-                            user.language or "en"
-                        ),
-                    )
-
-                except Exception as ai_error:
-
-                    print(
-                        "❌ REPLY AI ERROR:",
-                        repr(ai_error),
-                        flush=True,
-                    )
-
-                    reply = (
-                        "⚠️ Our AI assistant is temporarily busy.\n\n"
-                        "Please try again shortly, or choose:\n\n"
-                        "1️⃣ Diet Plan\n"
-                        "2️⃣ Exercise Plan\n"
-                        "3️⃣ Yoga Plan"
-                    )
-
-        # =================================================
-        # SEND RESPONSE
-        # =================================================
-
-        print(
-            "🤖 BOT REPLY:",
-            reply,
-            flush=True,
-        )
-
-        send_result = send_whatsapp_message(
-            from_number,
-            reply,
-        )
-
-        print(
-            "SEND RESULT:",
-            send_result,
-            flush=True,
-        )
-
-        # =================================================
-        # SAVE CHAT HISTORY
-        # =================================================
-
-        ChatHistory.objects.create(
+    # ==================================================
+    # ONBOARDING OR AI CHAT
+    # ==================================================
+    if not user.onboarded:
+        reply = handle_onboarding(
             user=user,
-            message=text,
-            bot_reply=reply,
+            text=text,
         )
 
-        return JsonResponse({
-            "status": "ok"
-        })
+    else:
+        intent_data = detect_intent(text)
 
-    except Exception as error:
-
-        print(
-            "❌ WEBHOOK PROCESS ERROR:",
-            repr(error),
-            flush=True,
+        context = build_context(
+            intent_data=intent_data,
+            user=user,
         )
 
-        # Meta webhook should ideally receive 200
-        # even if internal processing has an issue.
-        return JsonResponse({
-            "status": "error",
-            "message": str(error),
-        })
+        reply = generate_reply(
+            text,
+            context,
+            language=user.language or "en",
+        )
+
+    # ==================================================
+    # SEND REPLY
+    # ==================================================
+    send_whatsapp_message(
+        from_number,
+        reply,
+    )
+
+    # ==================================================
+    # SAVE CHAT HISTORY
+    # ==================================================
+    ChatHistory.objects.create(
+        user=user,
+        message=text,
+        bot_reply=reply,
+    )
+
+    return JsonResponse({
+        "status": "ok",
+    })
 
 
-# =========================================================
-# USER ONBOARDING
-# =========================================================
-
-def handle_onboarding(
-    user: User,
-    text: str,
-    is_new_user: bool = False,
-) -> str:
-
+def handle_onboarding(user: User, text: str) -> str:
     """
-    Professional FitAI onboarding.
+    Professional multilingual WhatsApp onboarding flow for FitAI.
 
     Flow:
-    Name
-      ↓
-    Age
-      ↓
-    Weight
-      ↓
-    Height
-      ↓
-    Goal
-      ↓
-    Main Menu
+    Language
+    -> Name
+    -> Age
+    -> Weight
+    -> Height
+    -> Goal
+    -> Diet Preference
+    -> Activity Level
+    -> Target Weight
+    -> Workout Time
+    -> Health Conditions
     """
 
     text = text.strip()
 
-    # =====================================================
-    # STEP 0 — NEW USER
-    # DON'T SAVE "Hi" AS NAME
-    # =====================================================
+    # ==================================================
+    # 1. LANGUAGE SELECTION
+    # ==================================================
+    if user.language is None:
+        choice = text.lower()
 
-    if is_new_user:
-
-        return get_welcome_message()
-
-    # =====================================================
-    # STEP 1 — NAME
-    # =====================================================
-
-    if not user.name:
-
-        name = text.strip()
-
-        # Basic name validation
-        if (
-            len(name) < 2
-            or len(name) > 100
-            or name.isdigit()
-        ):
-            return (
-                "⚠️ Please enter your valid name.\n\n"
-                "Example: *Khushi Patel*"
-            )
-
-        # Avoid saving greetings as name
-        greetings = {
-            "hi",
-            "hello",
-            "hey",
-            "hii",
-            "hiii",
-            "namaste",
-            "start",
+        lang_map = {
+            "1": "en",
+            "2": "hi",
+            "3": "gu",
+            "english": "en",
+            "hindi": "hi",
+            "gujarati": "gu",
+            "gujrati": "gu",
         }
 
-        if name.lower() in greetings:
+        if choice in lang_map:
+            user.language = lang_map[choice]
+            user.save()
+
+            if user.language == "gu":
+                return (
+                    "🎉 *FitAI માં આપનું સ્વાગત છે!*\n\n"
+                    "હું તમારો AI Fitness & Wellness Assistant છું. 💪\n\n"
+                    "તમારા માટે personalized fitness plan બનાવવા માટે "
+                    "થોડી માહિતી જોઈએ.\n\n"
+                    "👤 *તમારું નામ શું છે?*\n\n"
+                    "👉 Example: *Khushi*"
+                )
+
+            if user.language == "hi":
+                return (
+                    "🎉 *FitAI में आपका स्वागत है!*\n\n"
+                    "मैं आपका AI Fitness & Wellness Assistant हूँ। 💪\n\n"
+                    "आपके लिए personalized fitness plan बनाने के लिए "
+                    "मुझे कुछ जानकारी चाहिए।\n\n"
+                    "👤 *आपका नाम क्या है?*\n\n"
+                    "👉 Example: *Khushi*"
+                )
+
             return (
-                "👤 *Please tell me your name first.*\n\n"
-                "Example: *Khushi Patel*"
+                "🎉 *Welcome to FitAI!*\n\n"
+                "I'm your AI Fitness & Wellness Assistant. 💪\n\n"
+                "I'll ask you a few quick questions to create your "
+                "personalized fitness profile.\n\n"
+                "👤 *What's your name?*\n\n"
+                "👉 Example: *Khushi*"
             )
-
-        user.name = name.title()
-
-        user.save(
-            update_fields=["name"]
-        )
 
         return (
-            f"Nice to meet you, *{user.name}*! 😊\n\n"
-            "🎂 *What is your age?*\n\n"
-            "Please enter your age in years.\n"
-            "Example: *28*"
+            "👋 *Welcome to FitAI*\n\n"
+            "Your AI-powered fitness & wellness companion. 💪🌿\n\n"
+            "🌐 *Choose your preferred language:*\n\n"
+            "1️⃣ English\n"
+            "2️⃣ हिंदी\n"
+            "3️⃣ ગુજરાતી\n\n"
+            "👉 Reply with *1, 2, or 3*"
         )
 
-    # =====================================================
-    # STEP 2 — AGE
-    # =====================================================
-
-    if user.age is None:
-
-        try:
-            age = int(
-                text
+    # ==================================================
+    # 2. NAME
+    # ==================================================
+    if not user.name:
+        if len(text) < 2:
+            return get_message(
+                user,
+                en=(
+                    "⚠️ *Please enter your name.*\n\n"
+                    "👉 Example: *Khushi*"
+                ),
+                hi=(
+                    "⚠️ *कृपया अपना नाम लिखें।*\n\n"
+                    "👉 Example: *Khushi*"
+                ),
+                gu=(
+                    "⚠️ *કૃપા કરીને તમારું નામ લખો.*\n\n"
+                    "👉 Example: *Khushi*"
+                ),
             )
 
-            if age < 10 or age > 100:
-                return (
-                    "⚠️ Please enter a valid age "
-                    "between 10 and 100.\n\n"
-                    "Example: *28*"
-                )
+        user.name = text[:100].strip()
+        user.save()
+
+        return get_message(
+            user,
+            en=(
+                f"Nice to meet you, *{user.name}*! 👋\n\n"
+                "🎂 *What's your age?*\n\n"
+                "👉 Example: *28*"
+            ),
+            hi=(
+                f"आपसे मिलकर अच्छा लगा, *{user.name}*! 👋\n\n"
+                "🎂 *आपकी उम्र कितनी है?*\n\n"
+                "👉 Example: *28*"
+            ),
+            gu=(
+                f"તમને મળીને આનંદ થયો, *{user.name}*! 👋\n\n"
+                "🎂 *તમારી ઉંમર કેટલી છે?*\n\n"
+                "👉 Example: *28*"
+            ),
+        )
+
+    # ==================================================
+    # 3. AGE
+    # ==================================================
+    if user.age is None:
+        try:
+            age = int(text)
+
+            if age <= 0 or age > 120:
+                raise ValueError
 
             user.age = age
+            user.save()
 
-            user.save(
-                update_fields=["age"]
-            )
-
-            return (
-                "✅ Age saved successfully.\n\n"
-                "⚖️ *What is your current weight?*\n\n"
-                "Please enter your weight in kg.\n"
-                "Example: *70*"
+            return get_message(
+                user,
+                en=(
+                    "✅ *Age saved!*\n\n"
+                    "⚖️ *What's your current weight?*\n\n"
+                    "Enter your weight in kilograms.\n\n"
+                    "👉 Example: *72*"
+                ),
+                hi=(
+                    "✅ *उम्र सेव हो गई!*\n\n"
+                    "⚖️ *आपका वर्तमान वजन कितना है?*\n\n"
+                    "वजन किलोग्राम में लिखें।\n\n"
+                    "👉 Example: *72*"
+                ),
+                gu=(
+                    "✅ *ઉંમર સેવ થઈ ગઈ!*\n\n"
+                    "⚖️ *તમારું હાલનું વજન કેટલું છે?*\n\n"
+                    "વજન કિલોગ્રામમાં લખો.\n\n"
+                    "👉 Example: *72*"
+                ),
             )
 
         except ValueError:
-
-            return (
-                "⚠️ Please enter your age "
-                "as a number.\n\n"
-                "Example: *28*"
+            return get_message(
+                user,
+                en=(
+                    "⚠️ *Invalid age.*\n\n"
+                    "Please enter numbers only.\n\n"
+                    "👉 Example: *28*"
+                ),
+                hi=(
+                    "⚠️ *उम्र सही नहीं है।*\n\n"
+                    "केवल नंबर लिखें।\n\n"
+                    "👉 Example: *28*"
+                ),
+                gu=(
+                    "⚠️ *ઉંમર માન્ય નથી.*\n\n"
+                    "ફક્ત નંબર લખો.\n\n"
+                    "👉 Example: *28*"
+                ),
             )
 
-    # =====================================================
-    # STEP 3 — WEIGHT
-    # =====================================================
-
+    # ==================================================
+    # 4. CURRENT WEIGHT
+    # ==================================================
     if user.weight_kg is None:
-
         try:
-            weight = float(
-                text
-            )
+            weight = float(text)
 
-            if (
-                weight < 20
-                or weight > 300
-            ):
-                return (
-                    "⚠️ Please enter a valid weight.\n\n"
-                    "Example: *70*"
-                )
+            if weight <= 0 or weight > 500:
+                raise ValueError
 
             user.weight_kg = weight
+            user.save()
 
-            user.save(
-                update_fields=["weight_kg"]
-            )
-
-            return (
-                "✅ Weight saved successfully.\n\n"
-                "📏 *What is your height?*\n\n"
-                "Please enter your height in cm.\n"
-                "Example: *170*"
+            return get_message(
+                user,
+                en=(
+                    "✅ *Weight saved!*\n\n"
+                    "📏 *What's your height?*\n\n"
+                    "Enter your height in centimeters.\n\n"
+                    "👉 Example: *170*"
+                ),
+                hi=(
+                    "✅ *वजन सेव हो गया!*\n\n"
+                    "📏 *आपकी लंबाई कितनी है?*\n\n"
+                    "सेंटीमीटर में लिखें।\n\n"
+                    "👉 Example: *170*"
+                ),
+                gu=(
+                    "✅ *વજન સેવ થઈ ગયું!*\n\n"
+                    "📏 *તમારી ઊંચાઈ કેટલી છે?*\n\n"
+                    "સેન્ટીમીટરમાં લખો.\n\n"
+                    "👉 Example: *170*"
+                ),
             )
 
         except ValueError:
-
-            return (
-                "⚠️ Please enter your weight "
-                "as a number in kg.\n\n"
-                "Example: *70*"
+            return get_message(
+                user,
+                en=(
+                    "⚠️ *Invalid weight.*\n\n"
+                    "Enter your weight in kilograms.\n\n"
+                    "👉 Example: *72*"
+                ),
+                hi=(
+                    "⚠️ *वजन सही नहीं है।*\n\n"
+                    "किलोग्राम में वजन लिखें।\n\n"
+                    "👉 Example: *72*"
+                ),
+                gu=(
+                    "⚠️ *વજન માન્ય નથી.*\n\n"
+                    "કિલોગ્રામમાં વજન લખો.\n\n"
+                    "👉 Example: *72*"
+                ),
             )
 
-    # =====================================================
-    # STEP 4 — HEIGHT
-    # =====================================================
-
+    # ==================================================
+    # 5. HEIGHT
+    # ==================================================
     if user.height_cm is None:
-
         try:
-            height = float(
-                text
-            )
+            height = float(text)
 
-            if (
-                height < 80
-                or height > 250
-            ):
-                return (
-                    "⚠️ Please enter a valid height.\n\n"
-                    "Example: *170*"
-                )
+            if height <= 0 or height > 300:
+                raise ValueError
 
             user.height_cm = height
+            user.save()
 
-            user.save(
-                update_fields=["height_cm"]
+            return get_message(
+                user,
+                en=(
+                    "✅ *Height saved!*\n\n"
+                    "🎯 *What's your main fitness goal?*\n\n"
+                    "1️⃣ Lose Weight\n"
+                    "2️⃣ Gain Weight\n"
+                    "3️⃣ Build Muscle\n"
+                    "4️⃣ Maintain Current Weight\n\n"
+                    "👉 Reply with *1, 2, 3, or 4*"
+                ),
+                hi=(
+                    "✅ *लंबाई सेव हो गई!*\n\n"
+                    "🎯 *आपका मुख्य fitness goal क्या है?*\n\n"
+                    "1️⃣ वजन कम करना\n"
+                    "2️⃣ वजन बढ़ाना\n"
+                    "3️⃣ Muscle Gain\n"
+                    "4️⃣ वर्तमान वजन Maintain करना\n\n"
+                    "👉 *1, 2, 3 या 4* में reply करें"
+                ),
+                gu=(
+                    "✅ *ઊંચાઈ સેવ થઈ ગઈ!*\n\n"
+                    "🎯 *તમારો મુખ્ય fitness goal શું છે?*\n\n"
+                    "1️⃣ વજન ઘટાડવું\n"
+                    "2️⃣ વજન વધારવું\n"
+                    "3️⃣ Muscle Gain\n"
+                    "4️⃣ હાલનું વજન Maintain કરવું\n\n"
+                    "👉 *1, 2, 3 અથવા 4* reply કરો"
+                ),
             )
-
-            return get_goal_menu()
 
         except ValueError:
-
-            return (
-                "⚠️ Please enter your height "
-                "as a number in cm.\n\n"
-                "Example: *170*"
+            return get_message(
+                user,
+                en=(
+                    "⚠️ *Enter a valid height.*\n\n"
+                    "👉 Example: *170*"
+                ),
+                hi=(
+                    "⚠️ *सही height लिखें।*\n\n"
+                    "👉 Example: *170*"
+                ),
+                gu=(
+                    "⚠️ *માન્ય ઊંચાઈ લખો.*\n\n"
+                    "👉 Example: *170*"
+                ),
             )
 
-    # =====================================================
-    # STEP 5 — FITNESS GOAL
-    # =====================================================
-
-    if not user.goal:
-
-        clean_goal = text.lower().strip()
-
-        goal_mapping = {
-            # Number options
+    # ==================================================
+    # 6. FITNESS GOAL
+    # ==================================================
+    if user.goal is None:
+        goal_map = {
             "1": "weight_loss",
             "2": "weight_gain",
             "3": "muscle_gain",
-
-            # Text options
-            "weight loss": "weight_loss",
-            "weight_loss": "weight_loss",
-
-            "weight gain": "weight_gain",
-            "weight_gain": "weight_gain",
-
-            "muscle gain": "muscle_gain",
-            "muscle_gain": "muscle_gain",
+            "4": "maintenance",
         }
 
-        selected_goal = goal_mapping.get(
-            clean_goal
+        goal = goal_map.get(
+            text.lower(),
+            text.lower(),
         )
 
-        if not selected_goal:
-
-            return (
-                "⚠️ *Please select a valid option.*\n\n"
-                "1️⃣ Weight Loss\n"
-                "2️⃣ Weight Gain\n"
-                "3️⃣ Muscle Gain\n\n"
-                "Reply with *1, 2, or 3*."
+        if goal not in dict(User.GOAL_CHOICES):
+            return get_message(
+                user,
+                en=(
+                    "⚠️ *Please choose a valid goal.*\n\n"
+                    "1️⃣ Lose Weight\n"
+                    "2️⃣ Gain Weight\n"
+                    "3️⃣ Build Muscle\n"
+                    "4️⃣ Maintain Weight\n\n"
+                    "👉 Reply with *1, 2, 3, or 4*"
+                ),
+                hi=(
+                    "⚠️ *सही option चुनें।*\n\n"
+                    "1️⃣ वजन कम करना\n"
+                    "2️⃣ वजन बढ़ाना\n"
+                    "3️⃣ Muscle Gain\n"
+                    "4️⃣ Maintain Weight\n\n"
+                    "👉 *1, 2, 3 या 4*"
+                ),
+                gu=(
+                    "⚠️ *યોગ્ય option પસંદ કરો.*\n\n"
+                    "1️⃣ વજન ઘટાડવું\n"
+                    "2️⃣ વજન વધારવું\n"
+                    "3️⃣ Muscle Gain\n"
+                    "4️⃣ Maintain Weight\n\n"
+                    "👉 *1, 2, 3 અથવા 4*"
+                ),
             )
 
-        user.goal = selected_goal
-        user.onboarded = True
+        user.goal = goal
+        user.save()
 
-        user.save(
-            update_fields=[
-                "goal",
-                "onboarded",
-            ]
+        return get_message(
+            user,
+            en=(
+                "✅ *Goal saved!*\n\n"
+                "🥗 *What's your diet preference?*\n\n"
+                "1️⃣ Vegetarian\n"
+                "2️⃣ Non-Vegetarian\n"
+                "3️⃣ Eggetarian\n"
+                "4️⃣ Vegan\n\n"
+                "👉 Reply with *1, 2, 3, or 4*"
+            ),
+            hi=(
+                "✅ *Goal सेव हो गया!*\n\n"
+                "🥗 *आपकी diet preference क्या है?*\n\n"
+                "1️⃣ Vegetarian\n"
+                "2️⃣ Non-Vegetarian\n"
+                "3️⃣ Eggetarian\n"
+                "4️⃣ Vegan\n\n"
+                "👉 *1, 2, 3 या 4*"
+            ),
+            gu=(
+                "✅ *Goal સેવ થઈ ગયો!*\n\n"
+                "🥗 *તમારી diet preference શું છે?*\n\n"
+                "1️⃣ Vegetarian\n"
+                "2️⃣ Non-Vegetarian\n"
+                "3️⃣ Eggetarian\n"
+                "4️⃣ Vegan\n\n"
+                "👉 *1, 2, 3 અથવા 4*"
+            ),
         )
 
-        goal_labels = {
-            "weight_loss": "Weight Loss",
-            "weight_gain": "Weight Gain",
-            "muscle_gain": "Muscle Gain",
+    # ==================================================
+    # 7. DIET PREFERENCE
+    # ==================================================
+    if user.diet_preference is None:
+        diet_map = {
+            "1": "veg",
+            "2": "non_veg",
+            "3": "eggetarian",
+            "4": "vegan",
         }
 
-        return (
-            "🎉 *Profile Created Successfully!*\n\n"
-            f"👤 Name: *{user.name}*\n"
-            f"🎂 Age: *{user.age} years*\n"
-            f"⚖️ Weight: *{user.weight_kg:g} kg*\n"
-            f"📏 Height: *{user.height_cm:g} cm*\n"
-            f"🎯 Goal: *{goal_labels[selected_goal]}*\n\n"
-            "━━━━━━━━━━━━━━━━━━\n\n"
-            "✨ *What would you like to do?*\n\n"
-            "1️⃣ *Diet Plan*\n"
-            "2️⃣ *Exercise Plan*\n"
-            "3️⃣ *Yoga Plan*\n\n"
-            "Reply with *1, 2, or 3*.\n\n"
-            "You can type *menu* anytime to see these options."
+        diet = diet_map.get(
+            text.lower(),
+            text.lower(),
         )
 
-    # =====================================================
-    # FALLBACK
-    # =====================================================
+        if diet not in dict(User.DIET_PREFERENCE_CHOICES):
+            return get_message(
+                user,
+                en=(
+                    "⚠️ *Choose a valid diet preference.*\n\n"
+                    "1️⃣ Vegetarian\n"
+                    "2️⃣ Non-Vegetarian\n"
+                    "3️⃣ Eggetarian\n"
+                    "4️⃣ Vegan\n\n"
+                    "👉 Reply with *1, 2, 3, or 4*"
+                ),
+                hi=(
+                    "⚠️ *सही diet option चुनें।*\n\n"
+                    "1️⃣ Vegetarian\n"
+                    "2️⃣ Non-Vegetarian\n"
+                    "3️⃣ Eggetarian\n"
+                    "4️⃣ Vegan\n\n"
+                    "👉 *1, 2, 3 या 4*"
+                ),
+                gu=(
+                    "⚠️ *યોગ્ય diet option પસંદ કરો.*\n\n"
+                    "1️⃣ Vegetarian\n"
+                    "2️⃣ Non-Vegetarian\n"
+                    "3️⃣ Eggetarian\n"
+                    "4️⃣ Vegan\n\n"
+                    "👉 *1, 2, 3 અથવા 4*"
+                ),
+            )
 
-    return get_main_menu(
-        user
+        user.diet_preference = diet
+        user.save()
+
+        return get_message(
+            user,
+            en=(
+                "✅ *Diet preference saved!*\n\n"
+                "🏃 *How active are you?*\n\n"
+                "1️⃣ Sedentary\n"
+                "   Little or no exercise\n\n"
+                "2️⃣ Lightly Active\n"
+                "   Exercise 1–3 days/week\n\n"
+                "3️⃣ Moderately Active\n"
+                "   Exercise 3–5 days/week\n\n"
+                "4️⃣ Very Active\n"
+                "   Exercise 6–7 days/week\n\n"
+                "👉 Reply with *1, 2, 3, or 4*"
+            ),
+            hi=(
+                "✅ *Diet preference सेव हो गई!*\n\n"
+                "🏃 *आप कितने active हैं?*\n\n"
+                "1️⃣ Sedentary — बहुत कम exercise\n"
+                "2️⃣ Light — 1–3 दिन/week\n"
+                "3️⃣ Moderate — 3–5 दिन/week\n"
+                "4️⃣ Active — 6–7 दिन/week\n\n"
+                "👉 *1, 2, 3 या 4*"
+            ),
+            gu=(
+                "✅ *Diet preference સેવ થઈ ગઈ!*\n\n"
+                "🏃 *તમે કેટલા active છો?*\n\n"
+                "1️⃣ Sedentary — બહુ ઓછી exercise\n"
+                "2️⃣ Light — 1–3 દિવસ/week\n"
+                "3️⃣ Moderate — 3–5 દિવસ/week\n"
+                "4️⃣ Active — 6–7 દિવસ/week\n\n"
+                "👉 *1, 2, 3 અથવા 4*"
+            ),
+        )
+
+    # ==================================================
+    # 8. ACTIVITY LEVEL
+    # ==================================================
+    if user.activity_level is None:
+        activity_map = {
+            "1": "sedentary",
+            "2": "light",
+            "3": "moderate",
+            "4": "active",
+        }
+
+        activity = activity_map.get(
+            text.lower(),
+            text.lower(),
+        )
+
+        if activity not in dict(User.ACTIVITY_LEVEL_CHOICES):
+            return get_message(
+                user,
+                en=(
+                    "⚠️ *Please choose a valid activity level.*\n\n"
+                    "👉 Reply with *1, 2, 3, or 4*"
+                ),
+                hi=(
+                    "⚠️ *सही activity level चुनें।*\n\n"
+                    "👉 *1, 2, 3 या 4* में reply करें।"
+                ),
+                gu=(
+                    "⚠️ *યોગ્ય activity level પસંદ કરો.*\n\n"
+                    "👉 *1, 2, 3 અથવા 4* reply કરો."
+                ),
+            )
+
+        user.activity_level = activity
+        user.save()
+
+        return get_message(
+            user,
+            en=(
+                "✅ *Activity level saved!*\n\n"
+                "🏆 *What's your target weight?*\n\n"
+                "Enter your target weight in kilograms.\n\n"
+                "👉 Example: *65*"
+            ),
+            hi=(
+                "✅ *Activity level सेव हो गया!*\n\n"
+                "🏆 *आपका target weight कितना है?*\n\n"
+                "👉 Example: *65 kg*"
+            ),
+            gu=(
+                "✅ *Activity level સેવ થઈ ગયો!*\n\n"
+                "🏆 *તમારું target weight કેટલું છે?*\n\n"
+                "👉 Example: *65 kg*"
+            ),
+        )
+
+    # ==================================================
+    # 9. TARGET WEIGHT
+    # ==================================================
+    if user.target_weight_kg is None:
+        try:
+            target_weight = float(text)
+
+            if target_weight <= 0 or target_weight > 500:
+                raise ValueError
+
+            user.target_weight_kg = target_weight
+            user.save()
+
+            return get_message(
+                user,
+                en=(
+                    "✅ *Target weight saved!*\n\n"
+                    "⏰ *What's your preferred workout time?*\n\n"
+                    "Use 24-hour HH:MM format.\n\n"
+                    "🌅 Morning: *07:00*\n"
+                    "🌙 Evening: *18:30*"
+                ),
+                hi=(
+                    "✅ *Target weight सेव हो गया!*\n\n"
+                    "⏰ *Workout के लिए आपका preferred time क्या है?*\n\n"
+                    "24-hour HH:MM format का उपयोग करें।\n\n"
+                    "🌅 *07:00*\n"
+                    "🌙 *18:30*"
+                ),
+                gu=(
+                    "✅ *Target weight સેવ થઈ ગયું!*\n\n"
+                    "⏰ *Workout માટે તમારો preferred time શું છે?*\n\n"
+                    "24-hour HH:MM format વાપરો.\n\n"
+                    "🌅 *07:00*\n"
+                    "🌙 *18:30*"
+                ),
+            )
+
+        except ValueError:
+            return get_message(
+                user,
+                en=(
+                    "⚠️ *Enter a valid target weight.*\n\n"
+                    "👉 Example: *65*"
+                ),
+                hi=(
+                    "⚠️ *सही target weight लिखें।*\n\n"
+                    "👉 Example: *65*"
+                ),
+                gu=(
+                    "⚠️ *માન્ય target weight લખો.*\n\n"
+                    "👉 Example: *65*"
+                ),
+            )
+
+    # ==================================================
+    # 10. WORKOUT TIME
+    # ==================================================
+    if user.preferred_workout_time is None:
+        try:
+            hh, mm = text.split(":")
+            hh = int(hh)
+            mm = int(mm)
+
+            if hh < 0 or hh > 23 or mm < 0 or mm > 59:
+                raise ValueError
+
+            user.preferred_workout_time = time_cls(
+                hh,
+                mm,
+            )
+            user.save()
+
+            return get_message(
+                user,
+                en=(
+                    "✅ *Workout time saved!*\n\n"
+                    "❤️ *Do you have any health conditions?*\n\n"
+                    "1️⃣ None\n"
+                    "2️⃣ Diabetes\n"
+                    "3️⃣ High Blood Pressure\n"
+                    "4️⃣ Thyroid\n"
+                    "5️⃣ Heart Condition\n"
+                    "6️⃣ Joint / Knee Pain\n"
+                    "7️⃣ Other\n\n"
+                    "You can select multiple conditions.\n\n"
+                    "👉 Example: *2,6*\n"
+                    "👉 If none: *1*"
+                ),
+                hi=(
+                    "✅ *Workout time सेव हो गया!*\n\n"
+                    "❤️ *क्या आपको कोई health condition है?*\n\n"
+                    "1️⃣ कोई नहीं\n"
+                    "2️⃣ Diabetes\n"
+                    "3️⃣ High BP\n"
+                    "4️⃣ Thyroid\n"
+                    "5️⃣ Heart Condition\n"
+                    "6️⃣ Joint / Knee Pain\n"
+                    "7️⃣ Other\n\n"
+                    "👉 Multiple के लिए: *2,6*\n"
+                    "👉 कोई नहीं: *1*"
+                ),
+                gu=(
+                    "✅ *Workout time સેવ થઈ ગયો!*\n\n"
+                    "❤️ *તમને કોઈ health condition છે?*\n\n"
+                    "1️⃣ કોઈ નહીં\n"
+                    "2️⃣ Diabetes\n"
+                    "3️⃣ High BP\n"
+                    "4️⃣ Thyroid\n"
+                    "5️⃣ Heart Condition\n"
+                    "6️⃣ Joint / Knee Pain\n"
+                    "7️⃣ Other\n\n"
+                    "👉 Multiple હોય તો: *2,6*\n"
+                    "👉 કોઈ નહીં હોય તો: *1*"
+                ),
+            )
+
+        except (ValueError, AttributeError):
+            return get_message(
+                user,
+                en=(
+                    "⚠️ *Invalid time format.*\n\n"
+                    "Use HH:MM format.\n\n"
+                    "👉 Example: *07:00* or *18:30*"
+                ),
+                hi=(
+                    "⚠️ *Time format सही नहीं है।*\n\n"
+                    "👉 Example: *07:00* or *18:30*"
+                ),
+                gu=(
+                    "⚠️ *Time format માન્ય નથી.*\n\n"
+                    "👉 Example: *07:00* or *18:30*"
+                ),
+            )
+
+    # ==================================================
+    # 11. HEALTH CONDITIONS
+    # ==================================================
+    if not user.health_conditions:
+        condition_map = {
+            "1": "none",
+            "2": "diabetes",
+            "3": "high_bp",
+            "4": "thyroid",
+            "5": "heart",
+            "6": "joint_pain",
+            "7": "other",
+        }
+
+        choices = [
+            item.strip()
+            for item in text.split(",")
+            if item.strip()
+        ]
+
+        # Reject invalid options instead of silently ignoring them.
+        if (
+            not choices
+            or any(choice not in condition_map for choice in choices)
+        ):
+            return health_condition_error(user)
+
+        conditions = [
+            condition_map[choice]
+            for choice in choices
+        ]
+
+        # Remove duplicate selections.
+        conditions = list(dict.fromkeys(conditions))
+
+        # "None" cannot be selected together with another condition.
+        if "none" in conditions and len(conditions) > 1:
+            return get_message(
+                user,
+                en=(
+                    "⚠️ *Please check your selection.*\n\n"
+                    "*None* cannot be selected with another condition.\n\n"
+                    "👉 Reply *1* for None\n"
+                    "or\n"
+                    "👉 Example: *2,6*"
+                ),
+                hi=(
+                    "⚠️ *Selection सही नहीं है।*\n\n"
+                    "*None* को दूसरी condition के साथ select नहीं कर सकते।\n\n"
+                    "👉 None: *1*\n"
+                    "👉 Multiple: *2,6*"
+                ),
+                gu=(
+                    "⚠️ *Selection યોગ્ય નથી.*\n\n"
+                    "*None* ને બીજી condition સાથે પસંદ કરી શકાતું નથી.\n\n"
+                    "👉 None: *1*\n"
+                    "👉 Multiple: *2,6*"
+                ),
+            )
+
+        user.health_conditions = conditions
+        user.onboarded = True
+        user.save()
+
+        return get_message(
+            user,
+            en=(
+                f"🎉 *Profile Complete, {user.name}!*\n\n"
+                "Your FitAI health profile has been saved successfully. ✅\n\n"
+                "I'm now ready to give you personalized guidance based on "
+                "your goal, diet preference and activity level.\n\n"
+                "━━━━━━━━━━━━━━━━━━\n\n"
+                "💪 *What I can help you with*\n\n"
+                "🏋️ Personalized Workouts\n"
+                "🥗 Diet & Meal Suggestions\n"
+                "🧘 Yoga Recommendations\n"
+                "🎯 Goal-Based Fitness Guidance\n"
+                "📊 Healthy Lifestyle Support\n\n"
+                "━━━━━━━━━━━━━━━━━━\n\n"
+                "💬 *Try asking:*\n\n"
+                '• "Give me today\'s workout"\n'
+                '• "Give me my diet plan"\n'
+                '• "Suggest yoga for today"\n'
+                '• "What should I eat for dinner?"\n\n'
+                "🔥 *Let's begin your fitness journey!*"
+            ),
+            hi=(
+                f"🎉 *Profile Complete, {user.name}!*\n\n"
+                "आपकी FitAI health profile successfully save हो गई है। ✅\n\n"
+                "अब मैं आपके goal और profile के आधार पर personalized "
+                "fitness guidance दे सकता हूँ।\n\n"
+                "🏋️ Workout Plan\n"
+                "🥗 Diet Suggestions\n"
+                "🧘 Yoga\n"
+                "🎯 Goal Guidance\n\n"
+                "💬 पूछकर देखें:\n"
+                '• "आज का workout बताओ"\n'
+                '• "आज का diet plan दो"\n'
+                '• "आज कौन सा yoga करूँ?"\n\n'
+                "🔥 *आपकी fitness journey शुरू करते हैं!*"
+            ),
+            gu=(
+                f"🎉 *Profile Complete, {user.name}!*\n\n"
+                "તમારી FitAI health profile સફળતાપૂર્વક save થઈ ગઈ છે. ✅\n\n"
+                "હવે હું તમારા goal અને profile પ્રમાણે personalized "
+                "fitness guidance આપી શકું છું.\n\n"
+                "🏋️ Personalized Workout\n"
+                "🥗 Diet Suggestions\n"
+                "🧘 Yoga Recommendations\n"
+                "🎯 Goal Based Guidance\n\n"
+                "💬 મને પૂછો:\n"
+                '• "આજનું workout આપો"\n'
+                '• "આજનો diet plan આપો"\n'
+                '• "આજે કયો yoga કરું?"\n'
+                '• "Dinner માં શું ખાઉં?"\n\n'
+                "🔥 *ચાલો તમારી fitness journey શરૂ કરીએ!*"
+            ),
+        )
+
+    return get_message(
+        user,
+        en=(
+            f"👋 *Welcome back, {user.name}!*\n\n"
+            "How can I help you today? 💪"
+        ),
+        hi=(
+            f"👋 *Welcome back, {user.name}!*\n\n"
+            "आज मैं आपकी कैसे मदद कर सकता हूँ? 💪"
+        ),
+        gu=(
+            f"👋 *Welcome back, {user.name}!*\n\n"
+            "આજે હું તમને કેવી રીતે મદદ કરી શકું? 💪"
+        ),
+    )
+
+
+def get_message(
+    user: User,
+    en: str,
+    hi: str,
+    gu: str,
+) -> str:
+    """Return a WhatsApp message in the user's selected language."""
+    messages = {
+        "en": en,
+        "hi": hi,
+        "gu": gu,
+    }
+
+    return messages.get(
+        user.language or "en",
+        en,
+    )
+
+
+def health_condition_error(user: User) -> str:
+    """Return the health-condition selection error message."""
+    return get_message(
+        user,
+        en=(
+            "⚠️ *Please choose a valid option.*\n\n"
+            "1️⃣ None\n"
+            "2️⃣ Diabetes\n"
+            "3️⃣ High Blood Pressure\n"
+            "4️⃣ Thyroid\n"
+            "5️⃣ Heart Condition\n"
+            "6️⃣ Joint / Knee Pain\n"
+            "7️⃣ Other\n\n"
+            "👉 Example: *1* or *2,6*"
+        ),
+        hi=(
+            "⚠️ *सही option चुनें।*\n\n"
+            "1️⃣ कोई नहीं\n"
+            "2️⃣ Diabetes\n"
+            "3️⃣ High BP\n"
+            "4️⃣ Thyroid\n"
+            "5️⃣ Heart Condition\n"
+            "6️⃣ Joint / Knee Pain\n"
+            "7️⃣ Other\n\n"
+            "👉 Example: *1* or *2,6*"
+        ),
+        gu=(
+            "⚠️ *યોગ્ય option પસંદ કરો.*\n\n"
+            "1️⃣ કોઈ નહીં\n"
+            "2️⃣ Diabetes\n"
+            "3️⃣ High BP\n"
+            "4️⃣ Thyroid\n"
+            "5️⃣ Heart Condition\n"
+            "6️⃣ Joint / Knee Pain\n"
+            "7️⃣ Other\n\n"
+            "👉 Example: *1* અથવા *2,6*"
+        ),
     )

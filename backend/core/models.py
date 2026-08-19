@@ -13,6 +13,32 @@ class User(models.Model):
         ('free', 'Free'),
         ('premium', 'Premium'),
     ]
+    LANGUAGE_CHOICES = [
+        ('en', 'English'),
+        ('hi', 'Hindi'),
+        ('gu', 'Gujarati'),
+    ]
+    DIET_PREFERENCE_CHOICES = [
+        ('veg', 'Vegetarian'),
+        ('non_veg', 'Non-Vegetarian'),
+        ('eggetarian', 'Eggetarian'),
+        ('vegan', 'Vegan'),
+    ]
+    ACTIVITY_LEVEL_CHOICES = [
+        ('sedentary', 'Sedentary (little to no exercise)'),
+        ('light', 'Light (1-3 days/week)'),
+        ('moderate', 'Moderate (3-5 days/week)'),
+        ('active', 'Active (6-7 days/week)'),
+    ]
+    HEALTH_CONDITION_CHOICES = [
+        ('none', 'None'),
+        ('diabetes', 'Diabetes'),
+        ('high_bp', 'High Blood Pressure'),
+        ('thyroid', 'Thyroid'),
+        ('heart', 'Heart Condition'),
+        ('joint_pain', 'Joint/Knee Pain'),
+        ('other', 'Other'),
+    ]
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     phone = models.CharField(max_length=20, unique=True)
     name = models.CharField(max_length=100, blank=True, null=True)
@@ -20,8 +46,13 @@ class User(models.Model):
     gender = models.CharField(max_length=10, blank=True, null=True)
     height_cm = models.FloatField(blank=True, null=True)
     weight_kg = models.FloatField(blank=True, null=True)
+    target_weight_kg = models.FloatField(blank=True, null=True)
     goal = models.CharField(max_length=30, choices=GOAL_CHOICES, blank=True, null=True)
-    language = models.CharField(max_length=10, default='en')
+    diet_preference = models.CharField(max_length=20, choices=DIET_PREFERENCE_CHOICES, blank=True, null=True)
+    activity_level = models.CharField(max_length=20, choices=ACTIVITY_LEVEL_CHOICES, blank=True, null=True)
+    health_conditions = models.JSONField(default=list, blank=True)  # e.g. ["diabetes", "high_bp"]
+    preferred_workout_time = models.TimeField(blank=True, null=True)
+    language = models.CharField(max_length=10, choices=LANGUAGE_CHOICES, blank=True, null=True)
     plan = models.CharField(max_length=10, choices=PLAN_CHOICES, default='free')
     onboarded = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
@@ -90,10 +121,17 @@ class DietPlan(models.Model):
         ('snack', 'Snack'),
         ('salad', 'Salad'),
     ]
+    DIET_TYPE_CHOICES = [
+        ('veg', 'Vegetarian'),
+        ('non_veg', 'Non-Vegetarian'),
+        ('eggetarian', 'Eggetarian'),
+        ('vegan', 'Vegan'),
+    ]
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     name = models.CharField(max_length=100)
     category = models.CharField(max_length=30, choices=CATEGORY_CHOICES)
     meal_type = models.CharField(max_length=20, choices=MEAL_CHOICES, blank=True, null=True)
+    diet_type = models.CharField(max_length=20, choices=DIET_TYPE_CHOICES, default='veg')
     calories = models.IntegerField(blank=True, null=True)
     protein_g = models.FloatField(blank=True, null=True)
     carbs_g = models.FloatField(blank=True, null=True)
