@@ -12,7 +12,7 @@ export default function Layout() {
     <div className="min-h-screen flex">
       <aside className="w-64 shrink-0 bg-forest-950 text-forest-50 flex flex-col">
         <div className="px-6 py-7 border-b border-forest-800">
-          <div className="font-display text-2xl font-semibold tracking-tight">FitAI Coach</div>
+          <img src="/logo-horizontal.png" alt="FitAI Coach" className="h-9 w-auto" />
           <div className="text-xs text-forest-500 mt-0.5 uppercase tracking-widest">Admin Console</div>
         </div>
         <nav className="flex-1 px-3 py-5 space-y-1">
