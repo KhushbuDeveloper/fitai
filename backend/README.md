@@ -16,7 +16,7 @@ pip install -r requirements.txt
    - DB: `fitai_coach`
    - User: `fitai_user`
    - Password: `fitai_pass123`
-2. Update `.env` with your real values (copy from `.env.example` if starting fresh).
+2. Update `.env` with your real values (copy from `.env.example` if starting fresh). The database is set with `DATABASE_URL`.
 3. Run migrations:
 ```bash
 python manage.py makemigrations
@@ -50,11 +50,11 @@ core/
   admin.py               # Django Admin registrations
   whatsapp_views.py       # WhatsApp Cloud API webhook + onboarding flow
   whatsapp_urls.py         # /webhook/ route
-  ai_service.py             # OpenAI intent detection + reply generation
+  ai_service.py             # Gemini intent detection + reply generation
 ```
 
 ## Before going to production
-- Fill in real `OPENAI_API_KEY`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID` in `.env`
+- Fill in real `GEMINI_API_KEY`, `WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN` in `.env`
 - Set `DEBUG=False` and a real `SECRET_KEY`
 - Restrict `CORS_ALLOW_ALL_ORIGINS` to your actual frontend domain
 - Swap the onboarding state machine (currently stored on the User row) for Redis-backed state if you expect concurrent multi-step conversations

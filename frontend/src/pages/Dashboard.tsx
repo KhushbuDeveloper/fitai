@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { UsersAPI, ExercisesAPI, YogaAPI, DietPlansAPI, type FitUser } from '../lib/api';
+import { API_BASE_URL, UsersAPI, ExercisesAPI, YogaAPI, DietPlansAPI, type FitUser } from '../lib/api';
 
 function StatCard({ label, value, hint }: { label: string; value: string | number; hint?: string }) {
   return (
@@ -24,7 +24,7 @@ export default function Dashboard() {
         setCounts({ exercises: e.data.length, yoga: y.data.length, diet: d.data.length });
       })
       .catch(() =>
-        setError('Could not reach the Django API at localhost:8000. Is `python manage.py runserver` running?')
+        setError(`Could not reach the Django API at ${API_BASE_URL}. Is the backend running?`)
       )
       .finally(() => setLoading(false));
   }, []);

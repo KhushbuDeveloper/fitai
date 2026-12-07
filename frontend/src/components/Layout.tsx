@@ -1,4 +1,5 @@
 import { NavLink, Outlet } from 'react-router-dom';
+import { API_BASE_URL } from '../lib/api';
 
 const nav = [
   { to: '/', label: 'Dashboard', end: true },
@@ -33,7 +34,7 @@ export default function Layout() {
           ))}
         </nav>
         <div className="px-6 py-4 text-[11px] text-forest-500 border-t border-forest-800">
-          Connected to Django API<br />localhost:8000/api
+          Connected to Django API<br />{API_BASE_URL.replace(/^https?:\/\//, '')}
         </div>
       </aside>
       <main className="flex-1 bg-forest-50">

@@ -1,19 +1,33 @@
 import os
 import json
+import logging
 import requests
-from datetime import time as time_cls
+from datetime import time as time_cls, timedelta
 
 from django.http import JsonResponse, HttpResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
+from django.db.models import Sum
+from django.utils import timezone
 
-from .models import User, ChatHistory, Exercise, Yoga, DietPlan
-from .ai_service import detect_intent, generate_reply
+from .models import User, ChatHistory, Exercise, Yoga, DietPlan, WaterLog, StepsLog
+from .ai_service import detect_intent, generate_reply, AIServiceError
 
+logger = logging.getLogger(__name__)
 
 WHATSAPP_VERIFY_TOKEN = os.getenv("WHATSAPP_VERIFY_TOKEN", "fitai_verify_123")
-WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN")
-WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID")
+# Older .env files used WHATSAPP_TOKEN / WHATSAPP_PHONE_ID — accept both names.
+WHATSAPP_ACCESS_TOKEN = os.getenv("WHATSAPP_ACCESS_TOKEN") or os.getenv("WHATSAPP_TOKEN")
+WHATSAPP_PHONE_NUMBER_ID = os.getenv("WHATSAPP_PHONE_NUMBER_ID") or os.getenv("WHATSAPP_PHONE_ID")
+
+
+def _positive_int(value, maximum):
+    """Return value as an int if it is between 1 and maximum, else None."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if 0 < number <= maximum else None
 
 
 def send_whatsapp_message(to: str, text: str):
@@ -98,6 +112,33 @@ def build_context(intent_data: dict, user: User) -> dict:
             for exercise in exercises
         ]
 
+    elif intent == "log_water":
+        amount = _positive_int(intent_data.get("amount_ml"), 5000)
+        if amount:
+            WaterLog.objects.create(user=user, amount_ml=amount)
+            context["logged_water_ml"] = amount
+        else:
+            context["logging_error"] = "Could not read a water amount. Ask the user for it in ml, e.g. 500 ml."
+        context["water_today_ml"] = _water_today(user)
+
+    elif intent == "log_steps":
+        steps = _positive_int(intent_data.get("steps"), 100000)
+        if steps:
+            StepsLog.objects.create(user=user, steps=steps, calories=round(steps * 0.04, 1))
+            context["logged_steps"] = steps
+        else:
+            context["logging_error"] = "Could not read a step count. Ask the user for it, e.g. 6000 steps."
+
+    elif intent == "progress_report":
+        week_ago = timezone.localdate() - timedelta(days=6)
+        context["water_today_ml"] = _water_today(user)
+        context["steps_last_7_days"] = (
+            StepsLog.objects.filter(user=user, log_date__gte=week_ago)
+            .aggregate(total=Sum("steps"))["total"] or 0
+        )
+        context["weight_kg"] = user.weight_kg
+        context["target_weight_kg"] = user.target_weight_kg
+
     elif intent == "yoga_request":
         yoga_items = Yoga.objects.all()[:3]
 
@@ -111,6 +152,23 @@ def build_context(intent_data: dict, user: User) -> dict:
         ]
 
     return context
+
+
+def _water_today(user: User) -> int:
+    return (
+        WaterLog.objects.filter(user=user, logged_at__date=timezone.localdate())
+        .aggregate(total=Sum("amount_ml"))["total"] or 0
+    )
+
+
+def ai_unavailable_message(user: User) -> str:
+    """Friendly reply sent when Gemini is not configured or fails."""
+    return get_message(
+        user,
+        en="⚠️ Sorry, I'm having trouble answering right now. Please try again in a few minutes. 🙏",
+        hi="⚠️ माफ़ कीजिए, अभी जवाब देने में दिक्कत हो रही है। कृपया कुछ मिनट बाद फिर से कोशिश करें। 🙏",
+        gu="⚠️ માફ કરશો, અત્યારે જવાબ આપવામાં તકલીફ છે. કૃપા કરીને થોડી મિનિટ પછી ફરી પ્રયાસ કરો. 🙏",
+    )
 
 
 @csrf_exempt
@@ -130,10 +188,11 @@ def whatsapp_webhook(request):
     # META WEBHOOK VERIFICATION
     # ==================================================
     if request.method == "GET":
-        WHATSAPP_VERIFY_TOKEN = request.GET.get("hub.WHATSAPP_VERIFY_TOKEN")
+        mode = request.GET.get("hub.mode")
+        token = request.GET.get("hub.verify_token")
         challenge = request.GET.get("hub.challenge")
 
-        if WHATSAPP_VERIFY_TOKEN == WHATSAPP_VERIFY_TOKEN:
+        if mode == "subscribe" and token == WHATSAPP_VERIFY_TOKEN:
             return HttpResponse(challenge or "")
 
         return HttpResponse(
@@ -189,6 +248,8 @@ def whatsapp_webhook(request):
     # ==================================================
     # ONBOARDING OR AI CHAT
     # ==================================================
+    intent = "onboarding"
+
     if not user.onboarded:
         reply = handle_onboarding(
             user=user,
@@ -197,17 +258,24 @@ def whatsapp_webhook(request):
 
     else:
         intent_data = detect_intent(text)
+        intent = intent_data.get("intent", "chat")
 
         context = build_context(
             intent_data=intent_data,
             user=user,
         )
 
-        reply = generate_reply(
-            text,
-            context,
-            language=user.language or "en",
-        )
+        try:
+            reply = generate_reply(
+                text,
+                context,
+                language=user.language or "en",
+            )
+        except AIServiceError as exc:
+            # Always answer with 200 + a friendly message so Meta does not
+            # keep retrying the same webhook and the user is not left hanging.
+            logger.error("Gemini reply failed: %s", exc)
+            reply = ai_unavailable_message(user)
 
     # ==================================================
     # SEND REPLY
@@ -224,6 +292,7 @@ def whatsapp_webhook(request):
         user=user,
         message=text,
         bot_reply=reply,
+        intent=intent,
     )
 
     return JsonResponse({
